@@ -11,8 +11,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
+
+
+def _flags_sem_janela():
+    """Evita que comandos git abram janela de terminal piscando no Windows."""
+    if sys.platform == "win32":
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    return 0
 
 from .log import log
 from .paths import pet_id_valido
@@ -79,7 +87,7 @@ def importar_cerebro(origem_zip, destino_pasta):
 
 def git_pull_seguro(pasta_repo, timeout_s=5):
     """
-    Roda 'git pull --rebase' se a pasta for um repositório git configurado.
+    Roda 'git pull --rebase --autostash' se a pasta for um repositório git configurado.
     Não trava o app e não dá erro se estiver offline.
     """
     repo = Path(pasta_repo)
@@ -87,10 +95,11 @@ def git_pull_seguro(pasta_repo, timeout_s=5):
         return False
     try:
         resultado = subprocess.run(
-            ["git", "-C", str(repo), "pull", "--rebase"],
+            ["git", "-C", str(repo), "pull", "--rebase", "--autostash"],
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            creationflags=_flags_sem_janela(),
         )
         if resultado.returncode == 0:
             log("[sincronizacao] git pull concluído com sucesso")
@@ -108,17 +117,19 @@ def git_push_seguro(pasta_repo, pet_nome="Pestinha", timeout_s=8):
     repo = Path(pasta_repo)
     if not (repo / ".git").exists():
         return False
+    flags = _flags_sem_janela()
     try:
-        subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, timeout=timeout_s)
+        subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, timeout=timeout_s, creationflags=flags)
         msg = f"Sincronização do pet: {pet_nome}"
-        subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], capture_output=True, timeout=timeout_s)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], capture_output=True, timeout=timeout_s, creationflags=flags)
         # Garante que puxa novidades de outro PC antes de empurrar para evitar conflito
-        subprocess.run(["git", "-C", str(repo), "pull", "--rebase", "--autostash"], capture_output=True, timeout=timeout_s)
+        subprocess.run(["git", "-C", str(repo), "pull", "--rebase", "--autostash"], capture_output=True, timeout=timeout_s, creationflags=flags)
         resultado = subprocess.run(
             ["git", "-C", str(repo), "push"],
             capture_output=True,
             text=True,
             timeout=timeout_s,
+            creationflags=flags,
         )
         return resultado.returncode == 0
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):

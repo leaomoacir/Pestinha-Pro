@@ -10,9 +10,14 @@ Mixin de PestinhaApp: usa os atributos criados em PestinhaApp.__init__.
 from .. import log as log_module
 from ..log import log
 import time
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from .. import config, store
 from ..ui.ui import SettingsDialog
+
+
+class _PonteAtualizacao(QObject):
+    pronto = Signal(dict, bool)
 
 
 class SessaoMixin:
@@ -97,26 +102,34 @@ class SessaoMixin:
         self.settings.show()
 
     def verificar_atualizacoes(self, manual=True):
-        """Verifica se há versão mais nova do Pestinha na web."""
+        """Verifica se há versão mais nova na web e trata o resultado na thread principal."""
         import threading
         from ..sense.atualizador import checar_atualizacao
 
+        if not hasattr(self, "_ponte_atualizacao"):
+            self._ponte_atualizacao = _PonteAtualizacao()
+            self._ponte_atualizacao.pronto.connect(self._ao_checar_atualizacao)
+
         def checagem():
             info = checar_atualizacao()
-            if info.get("atualizacao_disponivel"):
-                versao_nova = info["versao_nova"]
-                self.tray.icon.showMessage(
-                    config.APP_NOME,
-                    f"Nova versão v{versao_nova} disponível! Clique para ver nas Configurações.",
-                    QSystemTrayIcon.Information,
-                    8000,
-                )
-            elif manual:
-                self.open_settings()
-                if self.settings:
-                    self.settings._verificar_atualizacoes()
+            self._ponte_atualizacao.pronto.emit(info, manual)
 
         threading.Thread(target=checagem, daemon=True).start()
+
+    def _ao_checar_atualizacao(self, info, manual):
+        """Executa a resposta da checagem de atualização com segurança na thread da UI."""
+        if manual:
+            self.open_settings()
+            if self.settings:
+                self.settings._verificar_atualizacoes(info_previa=info)
+        elif info.get("atualizacao_disponivel"):
+            versao_nova = info["versao_nova"]
+            self.tray.icon.showMessage(
+                config.APP_NOME,
+                f"Nova versão v{versao_nova} disponível! Abra Configurações para atualizar.",
+                QSystemTrayIcon.Information,
+                8000,
+            )
 
     def toggle_floating(self):
         """Mostra ou esconde os painéis de teste."""

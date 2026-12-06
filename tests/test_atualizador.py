@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 
 from pestinha.sense.atualizador import (
+    baixar_instalador,
     comparar_versoes,
     extrair_numeros_versao,
     checar_atualizacao,
+    iniciar_instalador_e_fechar,
 )
 
 
@@ -64,3 +66,25 @@ def test_checar_atualizacao_com_arquivo_local(tmp_path):
     assert info["atualizacao_disponivel"] is True
     assert info["versao_nova"] == "99.0.0"
     assert info["titulo"] == "Versão do Futuro"
+
+
+def test_baixar_instalador_e_cancelamento(tmp_path):
+    assert baixar_instalador(None) is None
+
+    origem = tmp_path / "instalador_fake.exe"
+    origem.write_bytes(b"MZ" + b"0" * 2048)
+
+    progresso = []
+    destino = baixar_instalador(origem.as_uri(), callback_progresso=lambda a, t: progresso.append((a, t)))
+    assert destino is not None
+    assert destino.exists()
+    assert destino.stat().st_size == 2050
+    destino.unlink(missing_ok=True)
+
+    # Cancelamento imediato deve retornar None sem deixar arquivo .part
+    cancelado = baixar_instalador(origem.as_uri(), deve_cancelar=lambda: True)
+    assert cancelado is None
+
+
+def test_iniciar_instalador_inexistente(tmp_path):
+    assert iniciar_instalador_e_fechar(tmp_path / "nao_existe.exe") is False

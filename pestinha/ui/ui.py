@@ -71,10 +71,18 @@ class SettingsDialog(QDialog):
     changed = Signal(dict)
     wipe_all = Signal()
     history_wiped = Signal()
+    _sinal_checagem = Signal(dict)
+    _sinal_progresso_download = Signal(int, int)
+    _sinal_fim_download = Signal(object)
 
     def __init__(self, perms, paths, first_run=True):
         """Tela de permissões e configurações. Trabalha numa cópia das permissões: cada mudança é avisada ao app na hora."""
         super().__init__()
+        self._prog_dialog = None
+        self._cancelar_download = None
+        self._sinal_checagem.connect(self._tratar_resultado_atualizacao)
+        self._sinal_progresso_download.connect(self._atualizar_progresso_download)
+        self._sinal_fim_download.connect(self._concluir_download)
         self.perms = dict(perms)           # cópia: só o app grava, pela transição certa
         self.paths = paths
         self.setWindowTitle(config.APP_NOME)
@@ -212,9 +220,9 @@ class SettingsDialog(QDialog):
         self.lbl_versao = QLabel(f"Versão instalada: v{__version__}")
         self.lbl_versao.setObjectName("hint")
         row_versao.addWidget(self.lbl_versao, 1)
-        btn_verificar = QPushButton("Verificar atualizações")
-        btn_verificar.clicked.connect(self._verificar_atualizacoes)
-        row_versao.addWidget(btn_verificar)
+        self.btn_verificar = QPushButton("Verificar atualizações")
+        self.btn_verificar.clicked.connect(lambda: self._verificar_atualizacoes())
+        row_versao.addWidget(self.btn_verificar)
         layout_atualizacao.addLayout(row_versao)
         root.addWidget(grp_atualizacao)
 
@@ -331,15 +339,28 @@ class SettingsDialog(QDialog):
         else:
             QMessageBox.warning(self, "Sincronização Git", "Não foi possível enviar ao Git. Verifique sua conexão.")
 
-    def _verificar_atualizacoes(self):
-        """Verifica se há nova versão e oferece download e instalação com 1 clique."""
-        from ..sense.atualizador import checar_atualizacao, baixar_instalador, iniciar_instalador_e_fechar
-        from PySide6.QtWidgets import QProgressDialog
+    def _verificar_atualizacoes(self, info_previa=None):
+        """Verifica se há nova versão em segundo plano e oferece download com 1 clique."""
+        if info_previa is not None:
+            self._tratar_resultado_atualizacao(info_previa)
+            return
 
+        import threading
+        from ..sense.atualizador import checar_atualizacao
+
+        self.btn_verificar.setEnabled(False)
         self.lbl_versao.setText("Verificando se há atualizações...")
-        QApplication.processEvents()
 
-        info = checar_atualizacao()
+        def checar():
+            info = checar_atualizacao()
+            self._sinal_checagem.emit(info)
+
+        threading.Thread(target=checar, daemon=True).start()
+
+    def _tratar_resultado_atualizacao(self, info):
+        """Processa o resultado da verificação de atualização na thread da UI."""
+        self.btn_verificar.setEnabled(True)
+
         if not info["sucesso"]:
             self.lbl_versao.setText(f"Versão v{info['versao_atual']} (offline)")
             QMessageBox.information(
@@ -377,19 +398,50 @@ class SettingsDialog(QDialog):
             webbrowser.open(info.get("url_pagina", "https://github.com/leaomoacir/Pestinha-Pro/releases"))
             return
 
+        import threading
+        from ..sense.atualizador import baixar_instalador
+        from PySide6.QtWidgets import QProgressDialog
+
+        self._cancelar_download = threading.Event()
         prog = QProgressDialog(f"Baixando atualização do {config.APP_NOME}...", "Cancelar", 0, 100, self)
         prog.setWindowTitle(f"Atualizando {config.APP_NOME}")
         prog.setWindowModality(Qt.WindowModal)
-        prog.setAutoClose(True)
+        prog.setAutoClose(False)
+        prog.canceled.connect(self._cancelar_download.set)
         prog.show()
+        self._prog_dialog = prog
+        self.btn_verificar.setEnabled(False)
 
-        def prog_cb(atual, total):
-            if total > 0:
-                prog.setValue(int((atual / total) * 100))
-            QApplication.processEvents()
+        cancelar_ev = self._cancelar_download
 
-        caminho_exe = baixar_instalador(url_inst, callback_progresso=prog_cb)
-        prog.close()
+        def baixar():
+            caminho_exe = baixar_instalador(
+                url_inst,
+                callback_progresso=lambda a, t: self._sinal_progresso_download.emit(a, t),
+                deve_cancelar=cancelar_ev.is_set,
+            )
+            self._sinal_fim_download.emit((caminho_exe, info, cancelar_ev.is_set()))
+
+        threading.Thread(target=baixar, daemon=True).start()
+
+    def _atualizar_progresso_download(self, atual, total):
+        """Atualiza a barra de progresso do download na thread da UI."""
+        if self._prog_dialog and total > 0:
+            self._prog_dialog.setValue(int((atual / total) * 100))
+
+    def _concluir_download(self, dados):
+        """Finaliza o download na thread da UI, oferecendo instalação imediata."""
+        from ..sense.atualizador import iniciar_instalador_e_fechar
+
+        caminho_exe, info, foi_cancelado = dados
+        if self._prog_dialog:
+            self._prog_dialog.close()
+            self._prog_dialog = None
+        self.btn_verificar.setEnabled(True)
+
+        if foi_cancelado:
+            self.lbl_versao.setText(f"Nova versão v{info['versao_nova']} disponível! ⭐")
+            return
 
         if caminho_exe:
             aviso = QMessageBox.question(

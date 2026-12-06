@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -132,25 +133,31 @@ def checar_atualizacao(timeout=TIMEOUT_PADRAO, url_custom=None):
     }
 
 
-def baixar_instalador(url_download, callback_progresso=None, timeout=60.0):
+def baixar_instalador(url_download, callback_progresso=None, timeout=60.0, deve_cancelar=None):
     """
     Baixa o arquivo do instalador para a pasta temporária do usuário.
+    Usa arquivo .part temporário para evitar instalador corrompido se interrompido.
     callback_progresso(baixados, total) é chamado periodicamente se fornecido.
-    Devolve o caminho Path do arquivo baixado com sucesso, ou None se falhou.
+    deve_cancelar() pode retornar True para interromper o download.
+    Devolve o caminho Path do arquivo baixado com sucesso, ou None se falhou/cancelado.
     """
     if not url_download:
         return None
 
+    destino = Path(tempfile.gettempdir()) / "Pestinha-Pro-Instalador-Update.exe"
+    parcial = Path(tempfile.gettempdir()) / "Pestinha-Pro-Instalador-Update.exe.part"
     try:
-        destino = Path(tempfile.gettempdir()) / "Pestinha-Pro-Instalador-Update.exe"
         req = urllib.request.Request(url_download, headers=CABECALHOS_PADRAO)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             total_bytes = int(resp.headers.get("Content-Length", 0))
             baixados = 0
             bloco_tam = 64 * 1024  # 64 KB
 
-            with open(destino, "wb") as f_out:
+            with open(parcial, "wb") as f_out:
                 while True:
+                    if deve_cancelar and deve_cancelar():
+                        log("[atualizador] Download cancelado pelo usuário.")
+                        raise InterruptedError("Download cancelado")
                     pedaco = resp.read(bloco_tam)
                     if not pedaco:
                         break
@@ -162,12 +169,16 @@ def baixar_instalador(url_download, callback_progresso=None, timeout=60.0):
                         except Exception:
                             pass
 
-        if destino.exists() and destino.stat().st_size > 1024:
+        if parcial.exists() and parcial.stat().st_size > 1024:
+            parcial.replace(destino)
             log(f"[atualizador] Instalador baixado com sucesso em {destino} ({destino.stat().st_size} bytes)")
             return destino
+        parcial.unlink(missing_ok=True)
         return None
     except Exception as err:
-        log(f"[atualizador] Erro ao baixar instalador: {err}")
+        parcial.unlink(missing_ok=True)
+        if not isinstance(err, InterruptedError):
+            log(f"[atualizador] Erro ao baixar instalador: {err}")
         return None
 
 
@@ -181,7 +192,12 @@ def iniciar_instalador_e_fechar(caminho_instalador):
         return False
     try:
         # Inicia o instalador do Inno Setup em processo independente
-        subprocess.Popen([str(caminho)], close_fds=True)
+        kwargs = {"close_fds": True}
+        if sys.platform == "win32":
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            kwargs["creationflags"] = detached | new_group
+        subprocess.Popen([str(caminho)], **kwargs)
         return True
     except Exception as err:
         log(f"[atualizador] Erro ao iniciar instalador: {err}")
