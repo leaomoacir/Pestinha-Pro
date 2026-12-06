@@ -96,6 +96,28 @@ class SessaoMixin:
         self.settings.history_wiped.connect(self.timeline.discard)
         self.settings.show()
 
+    def verificar_atualizacoes(self, manual=True):
+        """Verifica se há versão mais nova do Pestinha na web."""
+        import threading
+        from ..sense.atualizador import checar_atualizacao
+
+        def checagem():
+            info = checar_atualizacao()
+            if info.get("atualizacao_disponivel"):
+                versao_nova = info["versao_nova"]
+                self.tray.icon.showMessage(
+                    config.APP_NOME,
+                    f"Nova versão v{versao_nova} disponível! Clique para ver nas Configurações.",
+                    QSystemTrayIcon.Information,
+                    8000,
+                )
+            elif manual:
+                self.open_settings()
+                if self.settings:
+                    self.settings._verificar_atualizacoes()
+
+        threading.Thread(target=checagem, daemon=True).start()
+
     def toggle_floating(self):
         """Mostra ou esconde os painéis de teste."""
         self.floats.toggle_tray(self.floats_allowed(), self.floats_base())

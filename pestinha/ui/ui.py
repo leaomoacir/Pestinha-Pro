@@ -204,6 +204,20 @@ class SettingsDialog(QDialog):
                 self._update_history_label()
             root.addWidget(group)
 
+        # Grupo de Atualizações e Versão
+        from .. import __version__
+        grp_atualizacao = QGroupBox("Atualização e Versão")
+        layout_atualizacao = QVBoxLayout(grp_atualizacao)
+        row_versao = QHBoxLayout()
+        self.lbl_versao = QLabel(f"Versão instalada: v{__version__}")
+        self.lbl_versao.setObjectName("hint")
+        row_versao.addWidget(self.lbl_versao, 1)
+        btn_verificar = QPushButton("Verificar atualizações")
+        btn_verificar.clicked.connect(self._verificar_atualizacoes)
+        row_versao.addWidget(btn_verificar)
+        layout_atualizacao.addLayout(row_versao)
+        root.addWidget(grp_atualizacao)
+
         panic = QLabel(f"Pânico (desliga tudo e fica desligado): {config.PANIC_HOTKEY_TEXT}")
         panic.setObjectName("hint")
         root.addWidget(panic)
@@ -317,6 +331,87 @@ class SettingsDialog(QDialog):
         else:
             QMessageBox.warning(self, "Sincronização Git", "Não foi possível enviar ao Git. Verifique sua conexão.")
 
+    def _verificar_atualizacoes(self):
+        """Verifica se há nova versão e oferece download e instalação com 1 clique."""
+        from ..sense.atualizador import checar_atualizacao, baixar_instalador, iniciar_instalador_e_fechar
+        from PySide6.QtWidgets import QProgressDialog
+
+        self.lbl_versao.setText("Verificando se há atualizações...")
+        QApplication.processEvents()
+
+        info = checar_atualizacao()
+        if not info["sucesso"]:
+            self.lbl_versao.setText(f"Versão v{info['versao_atual']} (offline)")
+            QMessageBox.information(
+                self, "Atualizações",
+                "Não foi possível verificar atualizações no momento.\nVerifique sua conexão com a internet."
+            )
+            return
+
+        if not info["atualizacao_disponivel"]:
+            self.lbl_versao.setText(f"Versão v{info['versao_atual']} (mais recente ✔)")
+            QMessageBox.information(
+                self, config.APP_NOME,
+                f"Você já está na versão mais recente (v{info['versao_atual']})! ✔"
+            )
+            return
+
+        self.lbl_versao.setText(f"Nova versão v{info['versao_nova']} disponível! ⭐")
+        msg = (
+            f"Uma nova versão do {config.APP_NOME} está disponível!\n\n"
+            f"Versão instalada: v{info['versao_atual']}\n"
+            f"Nova versão: v{info['versao_nova']}\n\n"
+            f"Novidades:\n{info['novidades'] or 'Melhorias de desempenho e correções.'}\n\n"
+            f"Deseja baixar e atualizar agora?"
+        )
+        resp = QMessageBox.question(
+            self, "Nova versão disponível!", msg,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
+        )
+        if resp != QMessageBox.Yes:
+            return
+
+        url_inst = info.get("url_instalador")
+        if not url_inst:
+            import webbrowser
+            webbrowser.open(info.get("url_pagina", "https://github.com/leaomoacir/Pestinha-Pro/releases"))
+            return
+
+        prog = QProgressDialog(f"Baixando atualização do {config.APP_NOME}...", "Cancelar", 0, 100, self)
+        prog.setWindowTitle(f"Atualizando {config.APP_NOME}")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setAutoClose(True)
+        prog.show()
+
+        def prog_cb(atual, total):
+            if total > 0:
+                prog.setValue(int((atual / total) * 100))
+            QApplication.processEvents()
+
+        caminho_exe = baixar_instalador(url_inst, callback_progresso=prog_cb)
+        prog.close()
+
+        if caminho_exe:
+            aviso = QMessageBox.question(
+                self, "Instalador baixado",
+                "A atualização foi baixada com sucesso!\n\n"
+                f"Para concluir, o {config.APP_NOME} será fechado e o instalador executado.\n"
+                "Deseja instalar agora?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes
+            )
+            if aviso == QMessageBox.Yes:
+                iniciar_instalador_e_fechar(caminho_exe)
+                self.reject()
+                QApplication.quit()
+        else:
+            QMessageBox.warning(
+                self, "Falha no download",
+                "Não foi possível concluir o download automático.\n"
+                "Você pode baixar diretamente pela página do projeto."
+            )
+            import webbrowser
+            webbrowser.open(info.get("url_pagina", "https://github.com/leaomoacir/Pestinha-Pro/releases"))
+
     def _definir_inicio(self, ligado):
         """Liga ou desliga o início com o sistema; se o sistema recusar, avisa e desfaz a marcação."""
         if plataforma.definir_inicio_com_sistema(ligado):
@@ -360,6 +455,7 @@ class Tray(QObject):
     toggle_pause = Signal()
     toggle_hidden = Signal()
     clear_things = Signal()
+    check_updates = Signal()
     panic = Signal()
     quit = Signal()
 
@@ -373,6 +469,7 @@ class Tray(QObject):
         self.actions = {}
         for key, text, signal in [
             ("settings", "Configurações...", self.open_settings),
+            ("updates", "Verificar atualizações...", self.check_updates),
             ("monitor", "Monitor neural", self.open_monitor),
             ("panel", "Painel de protesto", self.open_panel),
             ("floating", "Esconder painéis de teste", self.toggle_floating),

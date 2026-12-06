@@ -213,6 +213,7 @@ class PestinhaApp(SessaoMixin, InteracaoMixin, QObject):
         self.tray.toggle_pause.connect(self.toggle_pause)
         self.tray.toggle_hidden.connect(self.toggle_hidden)
         self.tray.clear_things.connect(self.clear_things)
+        self.tray.check_updates.connect(lambda: self.verificar_atualizacoes(manual=True))
         self.tray.panic.connect(self.panic)
         self.tray.quit.connect(self.quit)
         self.hotkey = PanicHotkey()
@@ -234,6 +235,9 @@ class PestinhaApp(SessaoMixin, InteracaoMixin, QObject):
 
         self._apply_settings()
         self.sense()
+
+        # Checagem silenciosa de atualizações após iniciar
+        QTimer.singleShot(15000, lambda: self.verificar_atualizacoes(manual=False))
         self.scan_windows()
         problems = config.check_assets(self.conteudo)
         for text in problems:
